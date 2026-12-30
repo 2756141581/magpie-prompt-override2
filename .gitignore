@@ -6,3 +6,4 @@ Thumbs.db
 
 # 改道工具的状态与备份
 .state/
+page/local-catalog.js*

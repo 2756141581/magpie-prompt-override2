@@ -1,8 +1,6 @@
 // 插件页：读写本插件在 plugins.json 里的选项。页面在 sandbox 里，
 // 碰不到网络也碰不到 magpie 的接口，一切都经 bridge 转给窗口。
 //
-// 这里只有两样东西：提示词本身，和怎么处理原来的提示词。不分 Agent、
-// 不分模型——网关级就是只要请求过网关，一律换成这一段。
 const $ = (id) => document.getElementById(id);
 let presets = Array.isArray(globalThis.PROMPT_PRESETS) ? globalThis.PROMPT_PRESETS : [];
 let presetsReady = presets.length > 0;
@@ -563,7 +561,29 @@ let modelEntries = [];
 let groupEntries = [];
 let modelChecked = new Set();
 let groupChecked = new Set();
-let modelFilter = "";
+let catalogIds = [];
+const isGroup = id => /^(group|auto)\//i.test(id);
+function redrawScope() {
+  renderModels([...modelChecked]);
+  renderGroups([...groupChecked]);
+  syncScopeEnabled();
+}
+async function refreshCatalog(retry = false) {
+  const btn = $('refresh-catalog');
+  if (btn.disabled) return;
+  btn.disabled = true;
+  const ok = await addScript('local-catalog.js?v=' + Date.now(), 2500);
+  const snapshot = globalThis.localCatalog;
+  const valid = ok && Array.isArray(snapshot?.ids) && Math.abs(Date.now() - snapshot.time) < 150000;
+  catalogIds = valid ? cleanIds(snapshot.ids) : [];
+  const n = catalogIds.filter(isGroup).length;
+  $('scope-hint').textContent = valid
+    ? `网关目录中有 ${catalogIds.length - n} 个模型、${n} 个路由组。目录每分钟更新。`
+    : '未读到本机目录。请确认插件宿主已启动，或手动填写 ID。已保存的选择会保留。';
+  redrawScope();
+  btn.disabled = false;
+  if (!valid && retry === true) setTimeout(() => refreshCatalog(), 3000);
+}
 
 function lower(s) {
   return String(s || "").trim().toLowerCase();
@@ -571,7 +591,7 @@ function lower(s) {
 
 function cleanIds(list) {
   return uniqueStrings(
-    (Array.isArray(list) ? list : [])
+    (typeof list === "string" ? parseAgents(list) : Array.isArray(list) ? list : [])
       .filter((x) => typeof x === "string")
       .map((x) => x.trim())
       .filter(Boolean),
@@ -628,7 +648,7 @@ function renderChoices(listEl, entries, savedSet, filter, boxesOut, checkedSet) 
 
 function renderModels(savedIds) {
   const saved = cleanIds(savedIds);
-  const savedSet = new Set(saved.map(lower));
+
   const byId = new Map();
   const add = (id, name, calls) => {
     const k = lower(id);
@@ -641,6 +661,7 @@ function renderModels(savedIds) {
       byId.set(k, { id, name: name || "", calls: Number(calls) || 0 });
     }
   };
+  for (const id of catalogIds) if (!isGroup(id)) add(id, "", 0);
   for (const m of detectedModels) add(m.id, m.name, m.calls);
   for (const p of detectedProviders) add(p.id + "/*", p.name ? p.name + " 全部模型" : "", 0);
   for (const id of saved) if (!byId.has(lower(id))) add(id, "", 0);
@@ -648,7 +669,7 @@ function renderModels(savedIds) {
     (b.calls - a.calls) || String(a.id).localeCompare(String(b.id)),
   );
   modelChecked = new Set(saved.map(lower));
-  renderChoices($("models-list"), modelEntries, modelChecked, modelFilter, modelBoxes, modelChecked);
+  renderChoices($("models-list"), modelEntries, modelChecked, $("models-filter").value, modelBoxes, modelChecked);
   syncScopeEnabled();
 }
 
@@ -656,6 +677,7 @@ function renderGroups(savedIds) {
   const saved = cleanIds(savedIds);
   groupChecked = new Set(saved.map(lower));
   const byId = new Map();
+  for (const id of catalogIds) if (isGroup(id)) byId.set(lower(id), { id, calls: 0 });
   for (const g of detectedGroups) {
     const k = lower(g.id);
     if (!k) continue;
@@ -667,40 +689,23 @@ function renderGroups(savedIds) {
   groupEntries = [...byId.values()].sort((a, b) =>
     (b.calls - a.calls) || String(a.id).localeCompare(String(b.id)),
   );
-  renderChoices($("groups-list"), groupEntries, groupChecked, "", groupBoxes, groupChecked);
+  renderChoices($("groups-list"), groupEntries, groupChecked, $("groups-filter").value, groupBoxes, groupChecked);
+}
+
+function collectScope(kind) {
+  const entries = kind === 'models' ? modelEntries : groupEntries;
+  const checked = kind === 'models' ? modelChecked : groupChecked;
+  const ids = entries.filter(e => checked.has(lower(e.id))).map(e => e.id);
+  return uniqueStrings(ids.concat(parseAgents($(kind + '-extra').value)));
 }
 
 function syncScopeEnabled() {
-  const mAll = $("models-all");
-  const gAll = $("groups-all");
-  const mOn = !!(mAll && mAll.checked);
-  const gOn = !!(gAll && gAll.checked);
-  const mFilter = $("models-filter");
-  const mExtra = $("models-extra");
-  const gExtra = $("groups-extra");
-  if (mFilter) mFilter.disabled = mOn;
-  if (mExtra) mExtra.disabled = mOn;
-  if (gExtra) gExtra.disabled = gOn;
-  for (const b of modelBoxes) b.el.disabled = mOn;
-  for (const b of groupBoxes) b.el.disabled = gOn;
-  const mCount = $("models-count");
-  if (mCount) mCount.textContent = mOn ? "不限定" : "已选 " + modelBoxes.filter((b) => b.el.checked).length + " 个";
-  const gCount = $("groups-count");
-  if (gCount) gCount.textContent = gOn ? "不限定" : "已选 " + groupBoxes.filter((b) => b.el.checked).length + " 个";
-  const tag = $("scope-tag");
-  if (tag) {
-    const parts = [];
-    parts.push(mOn ? "全部模型" : "模型 " + modelBoxes.filter((b) => b.el.checked).length);
-    parts.push(gOn ? "全部路由组" : "路由组 " + groupBoxes.filter((b) => b.el.checked).length);
-    tag.textContent = parts.join(" · ");
+  const mode = $('scope-mode').value;
+  for (const kind of ['models', 'groups']) {
+    $(kind + '-panel').hidden = mode !== kind;
+    $(kind + '-count').textContent = `已选 ${collectScope(kind).length} 个`;
   }
-}
-
-function collectScope(allBox, boxes, extraEl) {
-  if (allBox && allBox.checked) return [];
-  const picked = boxes.filter((b) => b.el.checked).map((b) => b.id);
-  const extra = parseAgents(extraEl ? extraEl.value : "");
-  return uniqueStrings(picked.concat(extra));
+  $('scope-tag').textContent = ({all:'全部', models:'仅模型', groups:'仅路由组', legacy:'请重新选择'})[mode];
 }
 
 // 读取用量与供应商列表，一次拿到客户端、模型和路由组的候选项。
@@ -739,10 +744,11 @@ function loadScopeData() {
     for (const a of agents) {
       for (const m of (a && Array.isArray(a.models)) ? a.models : []) {
         if (!m || typeof m.model !== "string" || !m.model) continue;
-        const id = m.model.trim();
+        const raw = m.model.trim();
+        const id = !isGroup(raw) && m.provider && !raw.startsWith(m.provider + "/") ? m.provider + "/" + raw : raw;
         const calls = Number(m.calls) || 0;
         const name = typeof m.providerName === "string" && m.providerName ? m.providerName : "";
-        models.push({ id, name, calls, icon: typeof m.icon === "string" ? m.icon : "" });
+        if (!isGroup(id)) models.push({ id, name, calls });
         if (id.indexOf("group/") === 0 || id.indexOf("auto/") === 0) {
           groups.push({ id, calls });
         }
@@ -762,11 +768,8 @@ function loadScopeData() {
       iconMap = { ...iconMap };
       for (const p of detectedProviders) if (p.icon) iconMap[p.id] = p.icon;
     }
-    const savedModels = lastOptions && Array.isArray(lastOptions.models) ? lastOptions.models : [];
-    const savedGroups = lastOptions && Array.isArray(lastOptions.groups) ? lastOptions.groups : [];
-    renderAgents(Array.isArray(lastOptions && lastOptions.agents) ? lastOptions.agents : []);
-    renderModels(savedModels);
-    renderGroups(savedGroups);
+    if (!dirty) renderAgents(cleanIds(lastOptions?.agents));
+    redrawScope();
   });
 }
 
@@ -792,10 +795,8 @@ function fill(opts) {
   renderAgents(savedAgents);
   const savedModels = cleanIds(o.models);
   const savedGroups = cleanIds(o.groups);
-  const mAll = $("models-all");
-  const gAll = $("groups-all");
-  if (mAll) mAll.checked = savedModels.length === 0;
-  if (gAll) gAll.checked = savedGroups.length === 0;
+  $('scope-mode').value = savedModels.length && savedGroups.length ? 'legacy' : savedModels.length ? 'models' : savedGroups.length ? 'groups' : 'all';
+  $('models-filter').value = $('groups-filter').value = '';
   if ($("models-extra")) $("models-extra").value = "";
   if ($("groups-extra")) $("groups-extra").value = "";
   renderModels(savedModels);
@@ -953,16 +954,13 @@ async function save(ev) {
       if (!merged.length) throw new Error("请至少勾选一个客户端，或者勾选「不限定」。");
       next.agents = merged;
     }
-    const mAll = $("models-all");
-    const gAll = $("groups-all");
-    const models = collectScope(mAll, modelBoxes, $("models-extra"));
-    const groups = collectScope(gAll, groupBoxes, $("groups-extra"));
-    // 两栏都取消「不限定」却一个都没勾，等于谁都不替换，直接拦下来。
-    if (!(mAll && mAll.checked) && !(gAll && gAll.checked) && !models.length && !groups.length) {
-      throw new Error("请至少勾选一个模型或路由组，或者在对应栏勾选「不限定」。");
-    }
-    next.models = models;
-    next.groups = groups;
+    const scope = $('scope-mode').value;
+    if (!['models','groups','all'].includes(scope)) throw Error('请先选择一种生效范围。');
+    next.models = scope === 'models' ? collectScope('models') : [];
+    next.groups = scope === 'groups' ? collectScope('groups') : [];
+    if (scope !== 'all' && !next[scope].length) throw Error('请至少勾选一个模型或路由组，或手动填写 ID。');
+    if (next.models.some(isGroup)) throw Error('请在指定路由组模式中填写路由组。');
+    if (next.groups.some(id => !/^(?:(?:group|auto)\/)?[^/]+$/i.test(id) && !/^auto\/.+/i.test(id))) throw Error('请输入有效的路由组 ID。');
     // 专属提示词：先把界面上的草稿收进来，再保留没勾中客户端的旧键
     // （取消勾选不等于删掉那份配置）。
     collectPromptDrafts();
@@ -1017,15 +1015,12 @@ $("agents-all")?.addEventListener?.("change", () => {
   syncAgentsEnabled();
 });
 $("agents-extra")?.addEventListener?.("input", markDirty);
-$("models-all")?.addEventListener?.("change", () => { markDirty(); syncScopeEnabled(); });
-$("groups-all")?.addEventListener?.("change", () => { markDirty(); syncScopeEnabled(); });
-$("models-filter")?.addEventListener?.("input", (e) => {
-  modelFilter = e.target.value || "";
-  renderChoices($("models-list"), modelEntries, modelChecked, modelFilter, modelBoxes, modelChecked);
-  syncScopeEnabled();
-});
-$("models-extra")?.addEventListener?.("input", markDirty);
-$("groups-extra")?.addEventListener?.("input", markDirty);
+$('scope-mode').addEventListener('change', () => { markDirty(); syncScopeEnabled(); });
+$('refresh-catalog').addEventListener('click', refreshCatalog);
+for (const kind of ['models', 'groups']) {
+  $(kind + '-extra').addEventListener('input', () => { markDirty(); syncScopeEnabled(); });
+  $(kind + '-filter').addEventListener('input', redrawScope);
+}
 
 $("preset-filter-input")?.addEventListener?.("input", (e) => {
   presetFilter = e.target.value || "";
@@ -1090,7 +1085,7 @@ async function ensureBridge(attempt = 0) {
 function stopControls() {
   // 桥接不可用时，所有能改配置的控件都要停用。
   // 漏掉一两个，用户改了以为生效了，其实根本没存进去。
-  const ids = ["save", "reload", "enabled", "mode", "prompt", "preset", "preset-filter-input", "replace-reminders", "agents-all", "agents-extra", "models-all", "models-filter", "models-extra", "groups-all", "groups-extra"];
+  const ids = ["save", "reload", "enabled", "mode", "prompt", "preset", "preset-filter-input", "replace-reminders", "agents-all", "agents-extra", "scope-mode", "models-filter", "models-extra", "groups-filter", "groups-extra", "refresh-catalog"];
   for (const id of ids) {
     const el = $(id);
     if (el) el.disabled = true;
@@ -1112,7 +1107,7 @@ function start() {
   withTimeout(bridgeCall(magpie, "ready"), "完成握手").then(
     () => {
       // 先读回已保存的选项，再去读客户端列表：列表渲染要按已保存的名单打勾。
-      load(true).then(loadAgents);
+      load(true).then(() => { loadAgents(); refreshCatalog(true); });
       if (!presetsReady) loadPresets();
     },
     (err) => setStatus("窗口没有应答：" + friendly(err), "error"),

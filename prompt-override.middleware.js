@@ -72,7 +72,7 @@ function callerAgent(ctx) {
 //
 // models 支持精确 id、<provider>/* 通配符、裸模型名（匹配末段）、*；
 // groups 支持 group/<id>、<id>、auto/<id>、auto/*、group/*、*。
-// 两个名单同时非空时取并集（命中任一即生效），再与 agents 白名单取交集。
+// 模型和路由组互斥，旧配置冲突时跳过处理。
 // ---------------------------------------------------------------------------
 
 function cleanPatterns(v) {
@@ -87,7 +87,7 @@ function cleanPatterns(v) {
 }
 
 // 模型名单：把 group/… 与 auto/… 单独留出来交给路由组匹配，
-// 这样用户在「生效模型」里填一个路由组也能生效。
+// 两种范围不可混填。
 function modelPatterns(v) {
   return cleanPatterns(v)
 }
@@ -97,7 +97,7 @@ function groupPatterns(v) {
   if (!raw) return null
   var out = []
   for (var i = 0; i < raw.length; i++) {
-    var s = raw[i].replace(/^group\//, "")
+    var s = raw[i]
     if (s && out.indexOf(s) < 0) out.push(s)
   }
   return out.length ? out : null
@@ -148,7 +148,8 @@ function matchGroup(candidate, pat) {
   } else {
     return false
   }
-  if (pat === "*" || pat === "group/*") return true
+  if (pat === "*") return true
+  if (pat.indexOf("group/") === 0) return kind === "group" && (pat === "group/*" || id === pat.slice(6))
   if (pat === "auto/*") return kind === "auto"
   if (pat.indexOf("auto/") === 0) return kind === "auto" && id === pat.slice(5)
   return id === pat
@@ -159,14 +160,6 @@ function matchesCandidate(candidate, mp, gp) {
   if (groupKind) {
     if (gp) {
       for (var g = 0; g < gp.length; g++) if (matchGroup(candidate, gp[g])) return true
-    }
-    // 模型名单里也可能直接写了 group/… 或 auto/…
-    if (mp) {
-      for (var m2 = 0; m2 < mp.length; m2++) {
-        if (mp[m2].indexOf("group/") === 0 || mp[m2].indexOf("auto/") === 0 || mp[m2] === "*") {
-          if (matchGroup(candidate, mp[m2].replace(/^group\//, ""))) return true
-        }
-      }
     }
     return false
   }
@@ -403,6 +396,7 @@ export function onRequest(body, ctx) {
   // 生效模型 / 路由组白名单。两者都空 = 不限定，保持旧版行为。
   var mp = modelPatterns(o.models)
   var gp = groupPatterns(o.groups)
+  if (mp && gp) return
   var cands = modelCandidates(body, ctx)
   var hit = (!mp && !gp) || scopeHit(cands, mp, gp)
   // 只按「生效模型」限定时，请求可能走的是路由组：路由前还不知道组里会落到
@@ -444,7 +438,7 @@ export function onProvider(body, ctx) {
   var cands = []
   if (prov && typeof prov.model === "string" && prov.model) {
     cands.push(stripMagpiePrefix(prov.model))
-    if (typeof prov.id === "string" && prov.id && prov.model.indexOf("/") < 0) {
+    if (typeof prov.id === "string" && prov.id && prov.model.indexOf(prov.id + "/") !== 0) {
       cands.push(stripMagpiePrefix(prov.id + "/" + prov.model))
     }
   }

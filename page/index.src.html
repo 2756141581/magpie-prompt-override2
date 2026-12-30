@@ -67,33 +67,35 @@
     </section>
 
     <section class="panel" aria-labelledby="scope-title">
-      <div class="section-heading"><div><h2 id="scope-title">生效范围</h2><p>按模型和路由组多选限定；与上面的客户端名单同时满足才替换。</p></div><span class="section-tag" id="scope-tag"></span></div>
+      <div class="section-heading"><div><h2 id="scope-title">生效范围</h2><p>选择一种范围，所选范围内可以多选。客户端限制仍然有效。</p></div><span class="section-tag" id="scope-tag"></span></div>
       <div class="panel-body">
-        <div class="scope-grid">
-          <div class="field last-field">
+        <label class="field"><span class="label">生效方式</span><select id="scope-mode">
+          <option value="all">全部模型和路由组</option><option value="models">仅指定模型</option><option value="groups">仅指定路由组</option>
+          <option value="legacy" disabled>旧配置同时指定了两类，请重新选择</option>
+        </select></label>
+        <div class="field" id="models-panel" hidden>
             <div class="field-head">
               <span class="label" id="models-label">生效模型（可多选）</span>
               <span class="field-note" id="models-count"></span>
             </div>
-            <label class="inline-control agents-all"><input id="models-all" type="checkbox" checked><span>对所有模型生效（不限定）</span></label>
             <input id="models-filter" class="filter-input" type="search" placeholder="筛选模型（按名称）" autocomplete="off" spellcheck="false" aria-label="筛选模型">
             <div id="models-list" class="choice-list" role="group" aria-labelledby="models-label"></div>
             <small class="field-hint" id="models-hint">模型来自 magpie 的用量与供应商列表，支持 <code>provider/model</code>、<code>provider/*</code> 等写法。</small>
             <input id="models-extra" type="text" placeholder="其他模型，逗号分隔" autocomplete="off" spellcheck="false" aria-label="其他模型">
           </div>
 
-          <div class="field last-field">
+          <div class="field" id="groups-panel" hidden>
             <div class="field-head">
               <span class="label" id="groups-label">生效路由组（可多选）</span>
               <span class="field-note" id="groups-count"></span>
             </div>
-            <label class="inline-control agents-all"><input id="groups-all" type="checkbox" checked><span>对所有路由组生效（不限定）</span></label>
+            <input id="groups-filter" class="filter-input" type="search" placeholder="筛选路由组" aria-label="筛选路由组">
             <div id="groups-list" class="choice-list" role="group" aria-labelledby="groups-label"></div>
-            <small class="field-hint" id="groups-hint">自动列出用量里出现过的 <code>group/…</code> 与 <code>auto/…</code> 路由组，也可手动补充。</small>
+            <small class="field-hint" id="groups-hint">可手动填写 group/coder、auto/模型名，多个 ID 用逗号隔开。</small>
             <input id="groups-extra" type="text" placeholder="路由组标识，逗号分隔" autocomplete="off" spellcheck="false" aria-label="其他路由组">
           </div>
-        </div>
-        <small class="field-hint" id="scope-hint">两栏都不限定 = 全部生效；只填模型 = 仅这些模型（走路由组时按实际落到的模型判断）；只填路由组 = 仅这些组；两栏都填 = 命中任一即生效。</small>
+        <button type="button" class="prompt-use" id="refresh-catalog">重新读取目录</button>
+        <small class="field-hint" id="scope-hint" role="status">正在读取本机网关目录…</small>
       </div>
     </section>
 

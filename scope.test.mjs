@@ -46,11 +46,19 @@ test("groups 支持 *、group/*、auto/*", () => {
   assert.equal(onRequest(chat("group/x"), { protocol: "chat", options: opt({ groups: ["*"] }) }).messages[0].content, P);
 });
 
-test("models 与 groups 同时设置时取并集", () => {
-  const o = opt({ models: ["deepseek/deepseek-chat"], groups: ["group/fast"] });
-  assert.equal(onRequest(chat("deepseek/deepseek-chat"), { protocol: "chat", options: o }).messages[0].content, P);
-  assert.equal(onRequest(chat("group/fast"), { protocol: "chat", options: o }).messages[0].content, P);
-  assert.equal(onRequest(chat("openai/gpt-5"), { protocol: "chat", options: o }), undefined);
+test('双名单冲突时跳过，手动组和同名自动组彼此独立', () => {
+  for (const model of ['group/fast','p/x']) assert.equal(onRequest(chat(model), {protocol:'chat',options:opt({models:['p/x'],groups:['group/fast']})}),undefined);
+  for (const pattern of ['group/*','group/fast']) assert.equal(onRequest(chat('auto/fast'),{protocol:'chat',options:opt({groups:[pattern]})}),undefined);
+});
+
+test('目录只读取回环地址，仅返回去重的标识', async () => {
+  const {_internal:{catalog}}=await import('./catalog.mjs');
+  const mock=async url=>{
+    assert.equal(url,'http://127.0.0.1:3425/v1/models');
+    return {ok:true,json:async()=>({data:[{id:'group/a',name:'private'},{id:'auto/b'},{id:'group/a'},null]})};
+  };
+  assert.deepEqual(await catalog('127.0.0.1:3425','',mock),['auto/b','group/a']);
+  await assert.rejects(catalog('example.com:3425','',mock),/local gateway/);
 });
 
 test("agents 白名单与模型/路由组白名单取交集", () => {

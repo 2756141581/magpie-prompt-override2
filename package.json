@@ -1,14 +1,18 @@
 {
   "name": "magpie-middleware-prompt-override",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Magpie 网关系统提示词统一处理",
   "type": "module",
+  "main": "./catalog.mjs",
   "exports": {
-    ".": "./prompt-override.middleware.js"
+    ".": "./prompt-override.middleware.js",
+    "./server": "./catalog.mjs"
   },
   "files": [
     "prompt-override.middleware.js",
+    "catalog.mjs",
     "page/",
+    "!page/local-catalog.js*",
     "README.md",
     "tools/",
     "*.test.mjs",
