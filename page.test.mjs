@@ -94,8 +94,13 @@ function runPage(opts = {}) {
     "current-body", "save", "reload", "count",
     "agents-all", "agents-list", "agents-extra", "agents-hint",
     "prompt-label", "prompt-count", "prompt-hint", "prompt-rows",
+    "scope-tag", "scope-hint",
+    "models-label", "models-count", "models-all", "models-filter", "models-list", "models-hint", "models-extra",
+    "groups-label", "groups-count", "groups-all", "groups-list", "groups-hint", "groups-extra",
   ];
   const doc = makeDoc(ids);
+  doc.getElementById("models-all").checked = true;
+  doc.getElementById("groups-all").checked = true;
   const calls = [];
   const magpie = {
     ready: Promise.resolve(),
@@ -631,4 +636,138 @@ test("切换预设/模式/开关都会标脏", async () => {
   doc.getElementById("reload").fire("click");
   await tick(); await tick();
   assert.ok(asked, "改了模式应当算未保存");
+});
+
+// ---------------------------------------------------------------------------
+// 生效模型 / 路由组多选
+// ---------------------------------------------------------------------------
+
+function choiceRows(doc, id) {
+  const list = doc.getElementById(id);
+  return list.children
+    .filter((r) => r.children && r.children[0] && r.children[0].type === "checkbox")
+    .map((row) => ({ id: row.children[0].value, el: row.children[0] }));
+}
+
+const scopeRead = () => (name) => {
+  if (name === "providers:list") {
+    return Promise.resolve([{ id: "deepseek", name: "DeepSeek" }, { id: "openai", name: "OpenAI" }]);
+  }
+  return Promise.resolve({
+    agents: [{
+      id: "claude-code", name: "Claude Code", calls: 10,
+      models: [
+        { model: "deepseek/deepseek-chat", provider: "deepseek", providerName: "DeepSeek", calls: 6 },
+        { model: "group/coder", provider: "deepseek", providerName: "DeepSeek", calls: 2 },
+      ],
+    }],
+    icons: {},
+  });
+};
+
+test("模型和路由组候选项来自用量与供应商列表，已保存的多选会被勾上", async () => {
+  const { doc } = runPage({
+    stored: {
+      enabled: true, system_prompt: "x",
+      models: ["deepseek/deepseek-chat"], groups: ["group/fast"],
+    },
+    read: (name) => {
+      if (name === "providers:list") return Promise.resolve([{ id: "deepseek", name: "DeepSeek" }]);
+      return Promise.resolve({
+        agents: [{
+          id: "claude-code", name: "Claude Code", calls: 10,
+          models: [
+            { model: "deepseek/deepseek-chat", provider: "deepseek", providerName: "DeepSeek", calls: 6 },
+            { model: "group/fast", provider: "deepseek", providerName: "DeepSeek", calls: 3 },
+            { model: "auto/gpt-5", provider: "openai", providerName: "OpenAI", calls: 1 },
+          ],
+        }],
+      });
+    },
+  });
+  await tick(); await tick(); await tick();
+  const models = choiceRows(doc, "models-list");
+  const groups = choiceRows(doc, "groups-list");
+  assert.ok(models.some((r) => r.id === "deepseek/deepseek-chat" && r.el.checked), "已保存的模型要勾上");
+  assert.ok(models.some((r) => r.id === "deepseek/*"), "供应商通配项要列出来");
+  assert.ok(groups.some((r) => r.id === "group/fast" && r.el.checked), "已保存的路由组要勾上");
+  assert.ok(groups.some((r) => r.id === "auto/gpt-5"), "自动发现的组也要列出来");
+  assert.equal(doc.getElementById("models-all").checked, false);
+  assert.equal(doc.getElementById("groups-all").checked, false);
+});
+
+test("模型与路由组多选保存进 models / groups，手动输入会并进去", async () => {
+  const { doc, calls } = runPage({
+    stored: { enabled: true, system_prompt: "x" },
+    read: scopeRead(),
+  });
+  await tick(); await tick(); await tick();
+  const mAll = doc.getElementById("models-all");
+  mAll.checked = false;
+  mAll.fire("change");
+  const gAll = doc.getElementById("groups-all");
+  gAll.checked = false;
+  gAll.fire("change");
+
+  const mRow = choiceRows(doc, "models-list").find((r) => r.id === "deepseek/*");
+  mRow.el.checked = true;
+  mRow.el.fire("change");
+  doc.getElementById("models-extra").value = "openai/gpt-5";
+
+  const gRow = choiceRows(doc, "groups-list").find((r) => r.id === "group/coder");
+  gRow.el.checked = true;
+  gRow.el.fire("change");
+  doc.getElementById("groups-extra").value = "auto/claude-opus";
+
+  doc.getElementById("save").fire("click");
+  await tick(); await tick(); await tick();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(Array.from(calls[0].models), ["deepseek/*", "openai/gpt-5"]);
+  assert.deepEqual(Array.from(calls[0].groups), ["group/coder", "auto/claude-opus"]);
+});
+
+test("两栏不限定时存成空数组；两栏都取消不限定却一个不选则拒绝保存", async () => {
+  const { doc, calls } = runPage({
+    stored: { enabled: true, system_prompt: "x", models: ["deepseek/*"], groups: ["group/fast"] },
+    read: scopeRead(),
+  });
+  await tick(); await tick(); await tick();
+  doc.getElementById("models-all").checked = true;
+  doc.getElementById("models-all").fire("change");
+  doc.getElementById("groups-all").checked = true;
+  doc.getElementById("groups-all").fire("change");
+  assert.ok(doc.getElementById("models-extra").disabled, "不限定时手动输入停用");
+  assert.ok(doc.getElementById("groups-extra").disabled);
+  doc.getElementById("save").fire("click");
+  await tick(); await tick(); await tick();
+  assert.deepEqual(Array.from(calls[0].models), []);
+  assert.deepEqual(Array.from(calls[0].groups), []);
+
+  doc.getElementById("models-all").checked = false;
+  doc.getElementById("models-all").fire("change");
+  doc.getElementById("groups-all").checked = false;
+  doc.getElementById("groups-all").fire("change");
+  for (const r of choiceRows(doc, "models-list")) { r.el.checked = false; }
+  for (const r of choiceRows(doc, "groups-list")) { r.el.checked = false; }
+  doc.getElementById("prompt").value = "再存一次";
+  doc.getElementById("save").fire("click");
+  await tick(); await tick(); await tick();
+  assert.equal(calls.length, 1, "一个都没选时不该静默写成全部生效");
+  assert.match(doc.getElementById("status").textContent, /至少勾选一个模型或路由组/);
+});
+
+test("筛选模型时保留已经勾上的项", async () => {
+  const { doc } = runPage({
+    stored: { enabled: true, system_prompt: "x", models: ["deepseek/deepseek-chat"] },
+    read: scopeRead(),
+  });
+  await tick(); await tick(); await tick();
+  const filter = doc.getElementById("models-filter");
+  filter.value = "openai";
+  filter.fire("input", { target: filter });
+  const shown = choiceRows(doc, "models-list");
+  assert.ok(shown.length > 0 && shown.every((r) => r.id.toLowerCase().includes("openai")), "只显示匹配项");
+  filter.value = "";
+  filter.fire("input", { target: filter });
+  assert.ok(choiceRows(doc, "models-list").some((r) => r.id === "deepseek/deepseek-chat" && r.el.checked), "恢复后仍勾着");
 });

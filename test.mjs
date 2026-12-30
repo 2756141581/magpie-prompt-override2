@@ -113,7 +113,7 @@ test("中间件真的读取了每个会影响行为的选项", () => {
   const pkg = JSON.parse(read("package.json"));
   const mw = read("prompt-override.middleware.js");
   // preset_id 只用于页面回显，中间件不需要读
-  for (const key of ["enabled", "system_prompt", "mode", "replace_reminders", "agents", "strip_tags", "strip_tags_by_agent", "debug"]) {
+  for (const key of ["enabled", "system_prompt", "mode", "replace_reminders", "agents", "models", "groups", "strip_tags", "strip_tags_by_agent", "debug"]) {
     assert.ok(mw.includes(key), `中间件没读取选项 ${key}`);
   }
 });

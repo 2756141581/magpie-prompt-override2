@@ -1,5 +1,5 @@
-// 网关提示词替换：把经过本网关的每一个请求，发给上游的 system prompt
-// 换成你自己的那一套。不分 Agent、不分模型、不分上游，一律统一。
+// 网关提示词替换：把经过本网关的请求，发给上游的 system prompt 换成你自己的
+// 那一套。可按客户端、生效模型、路由组分别多选限定；都不选则对所有请求生效。
 // 四种协议各按自己的位置处理：Anthropic 的 system、Chat 的首条 system/developer
 // 消息、Responses 的 instructions 与 input 里的指令项、Gemini 的 systemInstruction。
 //
@@ -59,6 +59,151 @@ function callerAgent(ctx) {
   if (c && typeof c.agent === "string" && c.agent) return c.agent.trim().toLowerCase()
   if (typeof ctx.agent === "string" && ctx.agent) return ctx.agent.trim().toLowerCase()
   return ""
+}
+
+// ---------------------------------------------------------------------------
+// 生效模型与路由组（都是白名单，空数组 = 不限定）
+//
+// magpie 在网关路由前把 Agent 请求的模型写在 body.model / ctx.model 里：
+//   deepseek/deepseek-chat       普通模型
+//   group/coder                  用户建的路由组
+//   auto/claude-opus-4.6         magpie 自动发现的同名模型组
+//   magpie/deepseek/deepseek-chat  少数 Agent 在网关模型前加的前缀
+//
+// models 支持精确 id、<provider>/* 通配符、裸模型名（匹配末段）、*；
+// groups 支持 group/<id>、<id>、auto/<id>、auto/*、group/*、*。
+// 两个名单同时非空时取并集（命中任一即生效），再与 agents 白名单取交集。
+// ---------------------------------------------------------------------------
+
+function cleanPatterns(v) {
+  if (v === undefined || v === null || v === false || v === "") return null
+  var raw = Array.isArray(v) ? v : String(v).split(",")
+  var out = []
+  for (var i = 0; i < raw.length; i++) {
+    var s = typeof raw[i] === "string" ? raw[i].trim().toLowerCase() : ""
+    if (s && out.indexOf(s) < 0) out.push(s)
+  }
+  return out.length ? out : null
+}
+
+// 模型名单：把 group/… 与 auto/… 单独留出来交给路由组匹配，
+// 这样用户在「生效模型」里填一个路由组也能生效。
+function modelPatterns(v) {
+  return cleanPatterns(v)
+}
+
+function groupPatterns(v) {
+  var raw = cleanPatterns(v)
+  if (!raw) return null
+  var out = []
+  for (var i = 0; i < raw.length; i++) {
+    var s = raw[i].replace(/^group\//, "")
+    if (s && out.indexOf(s) < 0) out.push(s)
+  }
+  return out.length ? out : null
+}
+
+function stripMagpiePrefix(s) {
+  return String(s || "").trim().toLowerCase().replace(/^magpie[:/]/, "")
+}
+
+// 请求里可能出现的模型标识，去重。路由前看 body.model / ctx.model；
+// onProvider 里再看实际落到的 supplier/model。
+function modelCandidates(body, ctx) {
+  var out = []
+  var vals = [
+    ctx && ctx.model,
+    body && body.model,
+    body && body.model_id,
+  ]
+  for (var i = 0; i < vals.length; i++) {
+    var s = stripMagpiePrefix(vals[i])
+    if (s && out.indexOf(s) < 0) out.push(s)
+  }
+  return out
+}
+
+// matchModel：精确 id、provider/*、裸名（末段相等）、*
+function matchModel(candidate, pat) {
+  var c = stripMagpiePrefix(candidate)
+  if (!c) return false
+  if (pat === "*") return true
+  if (pat.slice(-2) === "/*") return c.indexOf(pat.slice(0, -1)) === 0
+  if (pat.indexOf("/") >= 0) return c === pat
+  return c === pat || c.slice(c.lastIndexOf("/") + 1) === pat
+}
+
+// matchGroup：group/<id> 与 auto/<id> 都认；
+// 名单里的裸 <id> 同时匹配用户组和自动组，auto/<id> 只匹配自动组。
+function matchGroup(candidate, pat) {
+  var c = stripMagpiePrefix(candidate)
+  var kind = ""
+  var id = ""
+  if (c.indexOf("group/") === 0) {
+    kind = "group"
+    id = c.slice(6)
+  } else if (c.indexOf("auto/") === 0) {
+    kind = "auto"
+    id = c.slice(5)
+  } else {
+    return false
+  }
+  if (pat === "*" || pat === "group/*") return true
+  if (pat === "auto/*") return kind === "auto"
+  if (pat.indexOf("auto/") === 0) return kind === "auto" && id === pat.slice(5)
+  return id === pat
+}
+
+function matchesCandidate(candidate, mp, gp) {
+  var groupKind = candidate.indexOf("group/") === 0 || candidate.indexOf("auto/") === 0
+  if (groupKind) {
+    if (gp) {
+      for (var g = 0; g < gp.length; g++) if (matchGroup(candidate, gp[g])) return true
+    }
+    // 模型名单里也可能直接写了 group/… 或 auto/…
+    if (mp) {
+      for (var m2 = 0; m2 < mp.length; m2++) {
+        if (mp[m2].indexOf("group/") === 0 || mp[m2].indexOf("auto/") === 0 || mp[m2] === "*") {
+          if (matchGroup(candidate, mp[m2].replace(/^group\//, ""))) return true
+        }
+      }
+    }
+    return false
+  }
+  if (!mp) return false
+  for (var m = 0; m < mp.length; m++) {
+    var pat = mp[m]
+    if (pat.indexOf("group/") === 0 || pat.indexOf("auto/") === 0) continue
+    if (matchModel(candidate, pat)) return true
+  }
+  return false
+}
+
+function scopeHit(cands, mp, gp) {
+  for (var i = 0; i < cands.length; i++) {
+    if (matchesCandidate(cands[i], mp, gp)) return true
+  }
+  return false
+}
+
+// debug：把每个 (who, model, 决定) 组合写一行到 magpie 日志，
+// 方便核对「限定没生效」到底是标识没对上还是名单写错了。
+var scopeSeen = []
+function debugScope(who, ctx, mp, gp, hit, deferred) {
+  if (ctx && ctx.options && ctx.options.debug !== true) return
+  var model = String((ctx && ctx.model) || "")
+  var key = (who || "?") + "|" + model + "|" + (hit ? "1" : deferred ? "d" : "0")
+  if (scopeSeen.indexOf(key) >= 0 || scopeSeen.length >= 12) return
+  scopeSeen.push(key)
+  try {
+    console.error(
+      "[prompt-override-scope] who=" + (who || "(unknown)") +
+        " model=" + (model || "(unknown)") +
+        " models=[" + (mp ? mp.join(",") : "") + "]" +
+        " groups=[" + (gp ? gp.join(",") : "") + "]" +
+        " -> " + (hit ? "hit" : deferred ? "defer" : "skip"),
+    )
+  } catch (e) {}
 }
 
 // 调试：把这一跳看到的客户端标识写进 magpie 日志，每个进程最多 5 行。
@@ -203,6 +348,43 @@ function detectProtocol(body) {
   return ""
 }
 
+// 按协议把提示词写进请求体，并处理客户端塞在 user 消息里的人格块。
+// onRequest 与 onProvider 共用这一段，保证两种路径的行为完全一致。
+function applyPrompt(body, ctx, o, who, mode, prompt) {
+  var out
+  switch (resolveProtocol(body, ctx)) {
+    case "anthropic":
+      out = anthropic(body, prompt, mode)
+      break
+    case "chat":
+      out = chat(body, prompt, mode)
+      break
+    case "responses":
+      out = responses(body, prompt, mode)
+      break
+    case "gemini":
+      out = gemini(body, prompt, mode)
+      break
+    default:
+      return undefined
+  }
+  if (!out) return out
+  // 有的客户端（WorkBuddy 等）把身份与行为规则塞进第一条 user 消息的
+  // <system-reminder> 块里，或者直接写成 <product_identity> / <tone_and_style>
+  // 顶层标签。换掉 system 字段不够，那套规则照样进模型，看着就像“替换没生效”。
+  // 这里把它们一并处理掉。
+  if (mode === "replace") {
+    var policy = reminderPolicy(o.replace_reminders)
+    var names = stripTagsFor(o, who)
+    if (policy !== "off" || names.length) {
+      var touched = applyReminders(out, policy, names)
+      if (touched) out = touched
+    }
+  }
+  if (o.debug === true) debugOnce(who, ctx, out)
+  return out
+}
+
 export function onRequest(body, ctx) {
   if (!body || typeof body !== "object") return
   var o = (ctx && ctx.options) || {}
@@ -218,44 +400,58 @@ export function onRequest(body, ctx) {
   // strip 是“删掉提示词”，本来就不需要提示词内容；
   // 其余模式没有提示词就什么都不做（不放行空提示词，也不放行原始提示词）。
   if (!prompt && mode !== "strip") return
-  var out
+  // 生效模型 / 路由组白名单。两者都空 = 不限定，保持旧版行为。
+  var mp = modelPatterns(o.models)
+  var gp = groupPatterns(o.groups)
+  var cands = modelCandidates(body, ctx)
+  var hit = (!mp && !gp) || scopeHit(cands, mp, gp)
+  // 只按「生效模型」限定时，请求可能走的是路由组：路由前还不知道组里会落到
+  // 哪个模型，把这次的配置暂存在 ctx.state，等 onProvider 拿到真实模型再判断。
+  var deferred = !hit && !!mp && !gp && cands.some(function (c) {
+    return c.indexOf("group/") === 0 || c.indexOf("auto/") === 0
+  })
+  debugScope(who, ctx, mp, gp, hit, deferred)
+  if (!hit) {
+    if (deferred && ctx && ctx.state && typeof ctx.state === "object") {
+      try {
+        ctx.state.__poScope = {
+          o: o, who: who, mode: mode, prompt: prompt, mp: mp, gp: gp,
+        }
+      } catch (e) {}
+    }
+    return
+  }
   try {
-    switch (resolveProtocol(body, ctx)) {
-      case "anthropic":
-        out = anthropic(body, prompt, mode)
-        break
-      case "chat":
-        out = chat(body, prompt, mode)
-        break
-      case "responses":
-        out = responses(body, prompt, mode)
-        break
-      case "gemini":
-        out = gemini(body, prompt, mode)
-        break
-      default:
-        return
-    }
-    if (!out) return out
-    // 有的客户端（WorkBuddy 等）把身份与行为规则塞进第一条 user 消息的
-    // <system-reminder> 块里，或者直接写成 <product_identity> / <tone_and_style>
-    // 顶层标签。换掉 system 字段不够，那套规则照样进模型，看着就像“替换没生效”。
-    // 这里把它们一并处理掉。
-    if (mode === "replace") {
-      var policy = reminderPolicy(o.replace_reminders)
-      var names = stripTagsFor(o, who)
-      if (policy !== "off" || names.length) {
-        var touched = applyReminders(out, policy, names)
-        if (touched) out = touched
-      }
-    }
-    if (o.debug === true) debugOnce(who, ctx, out)
-    return out
+    return applyPrompt(body, ctx, o, who, mode, prompt)
   } catch (err) {
     // 改不动就原样放行，绝不能让插件把请求搞崩。
     // 常见触发：请求体被冻结（不可变结构）、字段类型异常、
     // 或者出现了没预料到的结构。宁可这次不替换（用户看到「提示词没生效」
     // 还能自查），也不能让整个请求 500。
+    return undefined
+  }
+}
+
+// 路由后、发给某个供应商前再核对一次：请求走路由组且只限定了生效模型时，
+// 这里能拿到 ctx.provider.id / ctx.provider.model，判断实际落到的模型在不在名单里。
+// 每次尝试都拿到 onRequest 处理后的新 body，所以不会重复替换。
+export function onProvider(body, ctx) {
+  if (!body || typeof body !== "object") return
+  var st = ctx && ctx.state
+  var cfg = st && st.__poScope
+  if (!cfg || !cfg.mp) return
+  var prov = ctx && ctx.provider
+  var cands = []
+  if (prov && typeof prov.model === "string" && prov.model) {
+    cands.push(stripMagpiePrefix(prov.model))
+    if (typeof prov.id === "string" && prov.id && prov.model.indexOf("/") < 0) {
+      cands.push(stripMagpiePrefix(prov.id + "/" + prov.model))
+    }
+  }
+  if (!scopeHit(cands, cfg.mp, cfg.gp)) return
+  try {
+    return applyPrompt(body, ctx, cfg.o, cfg.who, cfg.mode, cfg.prompt)
+  } catch (err) {
     return undefined
   }
 }

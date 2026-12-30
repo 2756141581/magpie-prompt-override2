@@ -1,8 +1,8 @@
 # Magpie 网关提示词替换
 
-把经过本网关的每一个请求，发给上游模型的系统提示词，换成你自己的一套。
-默认不分 Agent、不分模型、不分上游，一律统一；配了 `agents` 之后只对名单上的
-客户端生效（见下面的选项表）。
+把经过本网关的请求，发给上游模型的系统提示词，换成你自己的一套。
+默认不分 Agent、不分模型、不分上游，一律统一；配了 `agents`、`models`、
+`groups` 之后可分别按客户端、生效模型和路由组多选限定（见下面的选项表）。
 
 ## 安装与首次使用
 
@@ -177,6 +177,8 @@ memory_system, memory
 | `replace_reminders` | 布尔 / 字符串 | `true` | 是否清理客户端自带的人格规则，见下 |
 | `preset_id` | 字符串 | `""` | 当前选用的人格预设 id，页面用来回显选中项 |
 | `agents` | 数组 / 字符串 | `[]` | 只对这些客户端生效，留空表示全部，见下 |
+| `models` | 数组 / 字符串 | `[]` | 生效模型白名单（可多选），留空表示全部模型，见下 |
+| `groups` | 数组 / 字符串 | `[]` | 生效路由组白名单（可多选），留空表示全部路由组，见下 |
 | `strip_tags` | 数组 | 见下 | 按名字整段删掉客户端塞进 user 消息的裸标签分段 |
 | `strip_tags_by_agent` | 对象 | `{}` | 按客户端分别给清理清单，命中就盖掉 `strip_tags` |
 | `prompts_by_agent` | 对象 | `{}` | 按客户端分别给提示词，命中就盖掉 `system_prompt` |
@@ -211,6 +213,39 @@ memory_system, memory
 
 打开 `debug` 后，magpie 日志里会出现 `[prompt-override] who=… agent=… caller=…`，
 用来确认某个客户端到底报的是哪个标识。排查完记得关掉。
+
+### `models` / `groups`：生效模型与路由组（可多选）
+
+按 magpie 的网关请求模型名（`ctx.model` / `body.model`）匹配，大小写不敏感：
+
+| 选项 | 写法 | 匹配对象 |
+| --- | --- | --- |
+| `models` | `deepseek/deepseek-chat` | 精确模型 id |
+| `models` | `deepseek/*` 或 `*` | 某个供应商的全部模型 / 全部模型 |
+| `models` | `deepseek-chat` | 裸模型名，匹配任意供应商下同末段 |
+| `groups` | `group/coder`、`coder` | 用户建的路由组 `group/<id>` |
+| `groups` | `auto/claude-opus-4.6`、`auto/*` | magpie 自动发现的同名模型组 |
+
+组合规则：
+
+- 两栏都空 = 不限定（与旧版行为一致）。
+- 只填 `models` = 仅这些模型生效；Agent 走的是路由组时，中间件会在
+  `onProvider` 拿到实际落到的供应商模型再判断，组里落到名单中的模型才替换。
+- 只填 `groups` = 仅这些路由组（`group/…` / `auto/…`）生效。
+- 两栏都填 = 命中任一即生效；`agents` 白名单与这里取交集（客户端和范围都要满足）。
+
+```json
+"agents": [],
+"models": ["deepseek/*", "anthropic/claude-sonnet-5"],
+"groups": ["group/fast", "auto/claude-opus-4.6"]
+```
+
+页面上两栏都是多选勾选框：模型候选项来自 `usage:day` 的用量与 `providers:list`
+的供应商（自动提供 `<provider>/*` 项），路由组候选项来自用量里出现过的
+`group/…` 与 `auto/…`；已保存的配置始终列出，也可以在下方输入框手动补充
+任何标识或通配符。magpie 插件页的只读权限不含完整模型/路由组目录，所以
+没用过的模型和没请求过的组需要手动填一次。开启 `debug` 时日志会输出
+`[prompt-override-scope] … -> hit|defer|skip` 方便核对。
 
 `replace_reminders` 控制清理的粒度：
 

@@ -1,6 +1,6 @@
 {
   "name": "magpie-middleware-prompt-override",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Magpie 网关系统提示词统一处理",
   "type": "module",
   "exports": {
@@ -16,7 +16,7 @@
   ],
   "scripts": {
     "build": "node tools/build-page.mjs",
-    "test": "node --test middleware.test.mjs middleware2.test.mjs page.test.mjs rules.test.mjs boot.test.mjs test.mjs",
+    "test": "node --test middleware.test.mjs middleware2.test.mjs scope.test.mjs page.test.mjs rules.test.mjs boot.test.mjs test.mjs",
     "check": "npm run build && npm test"
   },
   "keywords": [
@@ -29,7 +29,8 @@
   "magpie": {
     "middleware": "./prompt-override.middleware.js",
     "permissions": [
-      "usage:day"
+      "usage:day",
+      "providers:list"
     ],
     "page": {
       "title": "Prompt override",
@@ -49,6 +50,8 @@
       "replace_reminders": true,
       "preset_id": "",
       "agents": [],
+      "models": [],
+      "groups": [],
       "debug": false,
       "strip_tags": [
         "content_policy",
